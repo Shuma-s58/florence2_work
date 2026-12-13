@@ -2,13 +2,13 @@
 """Florence-2 OCR: an image with numbered quadrilaterals and a results panel.
 
 Install (Python 3.10+; use an isolated environment):
-    python -m pip install -U torch 'transformers>=4.57' pillow
+    See README_xavior.md for the Jetson Xavier environment.
 Run:
     python florence2_ocr.py input.jpg -o result.png
     python florence2_ocr.py input.jpg --device cpu
     python florence2_ocr.py input.jpg --font /path/to/font.ttf --json result.json
 
-The default is the Transformers-native converted Florence-2 checkpoint.
+The default is the Microsoft Florence-2 base checkpoint.
 First use downloads model weights; later use reuses the Hugging Face cache.
 IDs follow model output order, not a guaranteed reading order or tracking ID.
 Coordinates are pixels in the EXIF-oriented input image (origin: top left).
@@ -16,7 +16,7 @@ Each OCR region is kept separately; nearby regions are not merged.
 Recognition preserves case; it does not filter or uppercase the text.
 Sources:
 https://huggingface.co/docs/transformers/model_doc/florence2
-https://huggingface.co/florence-community/Florence-2-large
+https://huggingface.co/microsoft/Florence-2-base
 """
 
 import argparse
@@ -28,7 +28,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 TASK = "<OCR_WITH_REGION>"
-DEFAULT_MODEL = "florence-community/Florence-2-large"
+DEFAULT_MODEL = "microsoft/Florence-2-base"
 
 
 def load_font(path, size):
@@ -132,11 +132,12 @@ def infer(image, args):
     # Lazy imports allow --help and rendering checks without model installation.
     try:
         import torch
-        from transformers import AutoProcessor, Florence2ForConditionalGeneration
+        from unittest.mock import patch
+        from transformers import AutoModelForCausalLM, AutoProcessor
+        from transformers.dynamic_module_utils import get_imports
     except ImportError as exc:
         raise RuntimeError(
-            "Install dependencies: python -m pip install -U torch "
-            "'transformers>=4.57' pillow"
+            "Install the Jetson Xavier dependencies described in README_xavior.md"
         ) from exc
     device = args.device
     if device == "auto":
@@ -145,10 +146,15 @@ def infer(image, args):
         raise RuntimeError("CUDA is unavailable. Use --device cpu.")
     dtype = torch.float16 if device == "cuda" else torch.float32
     print(f"Loading {args.model} on {device} ...", file=sys.stderr)
-    processor = AutoProcessor.from_pretrained(args.model)
-    model = Florence2ForConditionalGeneration.from_pretrained(
-        args.model, torch_dtype=dtype
-    ).to(device).eval()
+    def fixed_get_imports(filename):
+        return [name for name in get_imports(filename) if name != "flash_attn"]
+
+    with patch("transformers.dynamic_module_utils.get_imports", fixed_get_imports):
+        model = AutoModelForCausalLM.from_pretrained(
+            args.model, trust_remote_code=True, torch_dtype=dtype,
+            attn_implementation="eager",
+        ).to(device).eval()
+    processor = AutoProcessor.from_pretrained(args.model, trust_remote_code=True)
     inputs = processor(text=TASK, images=image, return_tensors="pt")
     inputs = {
         key: value.to(device=device, dtype=dtype) if value.is_floating_point()
@@ -175,7 +181,7 @@ def main():
     parser.add_argument("image", type=Path, help="Input image path")
     parser.add_argument("-o", "--output", type=Path, help="Output PNG path")
     parser.add_argument("--model", default=DEFAULT_MODEL,
-                        help="Transformers-native Florence-2 model ID or local directory")
+                        help="Microsoft Florence-2 model ID or local directory")
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--font", type=Path, help="TTF/OTF/TTC font for result text")
     parser.add_argument("--font-size", type=int, default=20)

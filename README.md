@@ -1,4 +1,6 @@
 # florence2_work
+
+Jetson Xavier / Xavier NX (JetPack 5.x) での構築方法は [README_xavior.md](README_xavior.md) を参照してください。以下のインストール例は通常の PC 向けです。OCR と箱検出スクリプトは Microsoft 版 Florence-2-base を使用します。
  
 Florence-2 を用いたラベル認識・箱の検出と、ロボット中心線に対する左右判定。
  
@@ -67,7 +69,7 @@ python crop_labels_montage.py ../delivery_box_2026.jpg -o montage_check.png
 ### 2. Florence-2 による OCR
  
 ```bash
-python florence2_ocr.py montage.png --model Florence2-base/ --device cuda -o output_montage.png
+python florence2_ocr.py montage.png --model Florence2-base-ms/ --device cuda -o output_montage.png
 ```
  
 1 の出力ファイル(例:`montage_check.png`)を入力に使う場合は、ファイル名を読み替えてください。
@@ -76,13 +78,13 @@ python florence2_ocr.py montage.png --model Florence2-base/ --device cuda -o out
 |---|---|
 | `image`(位置引数) | 入力画像 |
 | `-o`, `--output` | 出力する PNG のパス(省略時は `<入力名>_ocr.png`) |
-| `--model` | Transformers 形式の Florence-2 のモデル ID またはローカルディレクトリ(既定 `florence-community/Florence-2-large`) |
+| `--model` | Microsoft 版 Florence-2 のモデル ID またはローカルディレクトリ(既定 `microsoft/Florence-2-base`) |
 | `--device` | `auto` / `cpu` / `cuda`(既定 `auto`) |
 | `--font`, `--font-size` | 結果表示に使うフォント(TTF/OTF/TTC)とサイズ。日本語を表示するときは対応フォントを指定 |
 | `--max-new-tokens` | 生成するトークン数の上限(既定 `2048`) |
 | `--json` | OCR 結果を JSON でも保存するパス |
  
-初回実行時、`--model` に Hugging Face のモデル ID を指定すると重みをダウンロードし、以降はキャッシュを再利用します。`Florence2-base/` のようにローカルディレクトリを指定すれば、ダウンロードは不要です。
+初回実行時、`--model` に Hugging Face のモデル ID を指定すると重みをダウンロードし、以降はキャッシュを再利用します。`Florence2-base-ms/` のようにローカルディレクトリを指定すれば、ダウンロードは不要です。
  
 #### 出力
  
@@ -109,7 +111,7 @@ python florence2_phrase.py ../delivery_box_2026.jpg \
 
 ```bash
 python florence2_phrase.py ../delivery_box_2026.jpg \
-  --model Florence2-base/ --device cuda \
+  --model Florence2-base-ms/ --device cuda \
   -o boxes.png --json boxes.json
 ```
 
@@ -126,7 +128,7 @@ python florence2_phrase.py ../delivery_box_2026.jpg \
 | `image`（位置引数） | カメラで撮影した入力画像 |
 | `-o`, `--output` | 出力 PNG（省略時は `<入力名>_blue_box.png`） |
 | `--text` | 検出する対象の英文（既定 `A blue box.`） |
-| `--model` | Transformers 形式のモデル ID またはローカルディレクトリ（既定 `florence-community/Florence-2-large`） |
+| `--model` | Microsoft 版 Florence-2 のモデル ID またはローカルディレクトリ（既定 `microsoft/Florence-2-base`） |
 | `--device` | `auto` / `cpu` / `cuda`（既定 `auto`） |
 | `--font`, `--font-size` | 結果表示用のフォントとサイズ（サイズの既定 `20`） |
 | `--max-new-tokens` | 生成トークン数の上限（既定 `2048`） |
@@ -237,5 +239,29 @@ bbox 未検出時は `selected` が `null` になり、旋回方向は決まり�
 ## 参考
  
 - [Transformers: Florence-2](https://huggingface.co/docs/transformers/model_doc/florence2)
-- [florence-community/Florence-2-large](https://huggingface.co/florence-community/Florence-2-large)
+- [microsoft/Florence-2-base](https://huggingface.co/microsoft/Florence-2-base)
 
+
+## 2本の柱を検出する
+
+Microsoft 版 Florence-2-base の `<CAPTION_TO_PHRASE_GROUNDING>` に `Two pillars.` を渡し、柱の候補枠を出力します。Jetson Xavier では [README_xavior.md](README_xavior.md) に沿って環境とモデルを準備してください。`requirements.txt` は Jetson 用ではありません。
+
+保存済みの画像を処理する例:
+
+```bash
+python florence2_pillars_image.py photo.jpg \
+  --model ./Florence2-base-ms --device cuda \
+  -o photo_pillars.png --json photo_pillars.json
+```
+
+USB カメラ (`/dev/video0`) から2秒以上の間隔で画像を取得する例:
+
+```bash
+python florence2_pillars_camera.py --camera 0 \
+  --model ./Florence2-base-ms --device cuda \
+  --interval 2 --output-dir pillar_results
+```
+
+カメラ処理は `Ctrl+C` で終了します。`--count 10` を指定すると10フレームで終了します。推論に2秒以上かかった場合、次の取得は推論完了後になります。モデルは起動時に1回だけ読み込みます。
+
+静止画像版は枠付き PNG と JSON、カメラ版は各フレームの元画像・枠付き PNG・JSON を保存します。JSON の `regions` は柱候補の bbox 一覧、`candidate_count` は候補数です。`recognized_two_pillars` は候補枠がちょうど2件の場合に `true` になります。モデルの出力をそのまま候補として扱うため、実物の柱の本数を保証する値ではありません。
