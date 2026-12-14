@@ -36,7 +36,8 @@ class PillarDetector:
             device = "cuda" if torch.cuda.is_available() else "cpu"
         if device == "cuda" and not torch.cuda.is_available():
             raise RuntimeError("CUDA is unavailable. Use --device cpu.")
-        dtype = torch.float16 if device == "cuda" else torch.float32
+        #dtype = torch.float16 if device == "cuda" else torch.float32
+        dtype = torch.float32
 
         def fixed_get_imports(filename):
             return [name for name in get_imports(filename) if name != "flash_attn"]
@@ -68,8 +69,8 @@ class PillarDetector:
         }
         with self.torch.inference_mode():
             ids = self.model.generate(
-                **inputs, max_new_tokens=max_new_tokens,
-                num_beams=3, do_sample=False
+                input_ids=inputs["input_ids"], pixel_values=inputs["pixel_values"],  max_new_tokens=max_new_tokens,
+                num_beams=3, do_sample=False, synced_gpus=False,
             )
         raw = self.processor.batch_decode(ids, skip_special_tokens=False)[0]
         parsed = self.processor.post_process_generation(
