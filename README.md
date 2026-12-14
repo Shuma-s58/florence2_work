@@ -265,3 +265,5 @@ python florence2_pillars_camera.py --camera 0 \
 カメラ処理は `Ctrl+C` で終了します。`--count 10` を指定すると10フレームで終了します。推論に2秒以上かかった場合、次の取得は推論完了後になります。モデルは起動時に1回だけ読み込みます。
 
 静止画像版は枠付き PNG と JSON、カメラ版は各フレームの元画像・枠付き PNG・JSON を保存します。JSON の `regions` は柱候補の bbox 一覧、`candidate_count` は候補数です。`recognized_two_pillars` は候補枠がちょうど2件の場合に `true` になります。モデルの出力をそのまま候補として扱うため、実物の柱の本数を保証する値ではありません。
+
+両スクリプトは JSON に距離・横ずれの `estimate` も保存します。`--ros` を付けると新規推論結果ごとに `/florence2/estimate` へ配信します。追加引数、Topic 形式、`omni_return_sim` との接続方法と低速推論時の制約は [README_xavior.md](README_xavior.md#9-ros-2-で柱の距離横ずれを配信する) を参照してください。

@@ -8,20 +8,24 @@ Press Ctrl+C to stop. The model is loaded once and reused for every frame.
 
 import argparse
 import json
+import math
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 from PIL import Image
 
-from florence2_pillars_image import DEFAULT_MODEL, PillarDetector, save_result
+from florence2_pillars_image import (DEFAULT_MODEL, PillarDetector,
+                                    PillarEstimatePublisher, estimate_pillars,
+                                    positive_finite, save_result)
 
 
 def camera_source(value):
     return int(value) if value.isdecimal() else value
 
 
-def run(camera, output_dir, interval, count, detector, max_new_tokens):
+def run(camera, output_dir, interval, count, detector, max_new_tokens,
+        publisher=None, pillar_spacing=0.66, focal_length_px=700.0):
     try:
         import cv2
     except ImportError as exc:
@@ -55,10 +59,15 @@ def run(camera, output_dir, interval, count, detector, max_new_tokens):
             source_path = output_dir / (stem + "_input.png")
             result_path = output_dir / (stem + "_result.png")
             json_path = output_dir / (stem + ".json")
-            image.save(source_path, format="PNG")
             regions = detector.detect(image, max_new_tokens)
+            estimate = estimate_pillars(regions, image.size, pillar_spacing,
+                                        focal_length_px)
+            if publisher:
+                publisher.publish(estimate)
+            image.save(source_path, format="PNG")
             result = save_result(
-                image, regions, detector.model_name, result_path, json_path, source_path
+                image, regions, detector.model_name, result_path, json_path,
+                source_path, estimate
             )
             print(json.dumps(result, ensure_ascii=False), flush=True)
             saved += 1
@@ -79,19 +88,34 @@ def main():
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--max-new-tokens", type=int, default=512)
+    parser.add_argument("--ros", action="store_true", help="Publish estimates on ROS 2")
+    parser.add_argument("--estimate-topic", default="/florence2/estimate")
+    parser.add_argument("--pillar-spacing", type=positive_finite, default=0.66)
+    parser.add_argument("--focal-length-px", type=positive_finite, default=700.0)
     args = parser.parse_args()
-    if not 0 < args.interval < float("inf"):
+    if not math.isfinite(args.interval) or args.interval <= 0:
         parser.error("--interval must be a positive finite number")
     if args.count < 0 or args.max_new_tokens < 1:
         parser.error("--count must be nonnegative and --max-new-tokens positive")
+    if not args.estimate_topic.strip():
+        parser.error("--estimate-topic must not be empty")
+    publisher = None
     try:
+        if args.ros:
+            publisher = PillarEstimatePublisher(args.estimate_topic)
         detector = PillarDetector(args.model, args.device)
         run(args.camera, args.output_dir, args.interval, args.count,
-            detector, args.max_new_tokens)
+            detector, args.max_new_tokens, publisher,
+            args.pillar_spacing, args.focal_length_px)
     except KeyboardInterrupt:
         print("Stopped.")
     except (OSError, RuntimeError, ValueError, KeyError) as exc:
+        if publisher:
+            publisher.publish({"valid": False})
         parser.exit(1, "Error: {}\n".format(exc))
+    finally:
+        if publisher:
+            publisher.close()
 
 
 if __name__ == "__main__":

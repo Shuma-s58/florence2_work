@@ -158,3 +158,45 @@ source .venv/bin/activate
 - [Transformers 4.46.3](https://huggingface.co/docs/transformers/v4.46.3/index)
 
 この手順は JetPack 5.1.2 を基準とした構成例であり、実機での動作検証は未実施です。
+
+## 9. ROS 2 で柱の距離・横ずれを配信する
+
+既存の ROS 2 環境を使い、柱候補2本の Bounding Box から `/florence2/estimate` に `std_msgs/msg/String` を配信します。Florence-2 の仮想環境で、必要なら既存 ROS 2 の `setup.bash` を source してから import を確認してください。
+
+```bash
+cd ~/florence2_work
+source .venv/bin/activate
+python -c "import rclpy; from std_msgs.msg import String; print('ROS 2 OK')"
+```
+
+失敗した場合は Python 環境と ROS 2 の設定を確認してください。既存ライブラリのバージョン変更は不要です。`--ros` を付けない実行では ROS 2 の import は行いません。
+
+```bash
+python florence2_pillars_camera.py --camera 0 \
+  --model ./Florence2-base-ms --device cuda --interval 2.0 \
+  --ros --estimate-topic /florence2/estimate \
+  --pillar-spacing 0.66 --focal-length-px 700.0
+
+python florence2_pillars_image.py photo.jpg \
+  --model ./Florence2-base-ms --device cpu --ros
+```
+
+`--pillar-spacing` は柱の実際の中心間隔 [m]、`--focal-length-px` は画像の水平焦点距離 [px] です。既定値の 0.66 m と 700 px はシミュレーションとの互換用です。実機の柱間隔、カメラ、画像解像度に合わせて設定してください。画像右方向が正です。柱がほぼ同じ奥行きにあり、カメラが正対していることを前提とします。重複判定は2つの枠が縦横の両方向で重なる場合とします。画像左右端に触れた枠や中心間隔が5 px未満の結果も無効です。
+
+Topic はノード `florence2_pillar_estimator` から、新規推論結果ごとに1回、Reliable / Volatile / Keep Last 10 で配信します。メッセージの内容は `estimate` オブジェクトのみです。保存 JSON には既存の認識情報と `estimate` が入ります。
+
+```json
+{"valid": true, "range_m": 3.0, "offset_px": -63.0, "offset_m": -0.27}
+```
+
+認識結果が使えない場合は `{"valid": false}` を配信します。静止画像版は購読者の発見を最大5秒待ち、見つからなければ警告します。
+
+```bash
+ros2 topic echo /florence2/estimate
+ros2 topic hz /florence2/estimate
+ros2 topic info /florence2/estimate --verbose
+ros2 launch omni_return_sim real_robot.launch.py \
+  local_vision:=false estimate_topic:=/florence2/estimate
+```
+
+両プロセスの `ROS_DOMAIN_ID` などの通信設定を一致させてください。`local_vision:=false` では既存の `vision.py` を起動しません。現状の `camera_max_age` は0.5秒で、Florence-2 の既定推論間隔2秒以上とは合いません。この段階では Topic 受信と数値の整合性のみ確認し、実機のモーター出力は無効にしてください。移動制御や帰還補正の検証は次の段階で行います。
