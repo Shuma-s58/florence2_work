@@ -109,7 +109,6 @@ class PillarEstimatePublisher:
         message = self.String()
         message.data = json.dumps(estimate, allow_nan=False)
         self.publisher.publish(message)
-        self.rclpy.spin_once(self.node, timeout_sec=0)
 
     def close(self):
         self.node.destroy_node()
