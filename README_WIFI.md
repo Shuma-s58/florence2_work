@@ -60,3 +60,14 @@ PCは要求時刻＋受付後の経過時間＋1秒を超える画像を保守�
   制御にはPOSTの応答を使用し、ID・時刻・送信元・validを検証する。
 
 ローカル試験は `python3 -m unittest -v test_c1_capture`。実機やGPUを使わず模擬配信で確認する。
+
+## 引数なしの起動
+
+3台それぞれに `~/.config/robot_network.json` を作成する。
+`robot_network.example.json` の2つのIPv4アドレスを実機の値に置き換えて使用する。
+jetson_ip はJetson、florence_ip はFlorence推論PC。ポートは各カメラ・推論8000、落下受信8100。
+
+- Jetsonで `python3 jetson_c1_server.py`（カメラ4）。
+- 推論PCで `python florence2_pillars_server.py`。設定があればJetsonの /video を利用する要求駆動モード。
+- 設定がなければ従来の連続推論。明示的な `--camera 4` や `--c1-url URL` は設定より優先する。
+- Jetsonのブリッジは目標配信が既定で有効。試験時は `ros2 run robot_network_bridge bridge --ros-args -p publish_goals:=false`。

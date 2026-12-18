@@ -8,6 +8,7 @@ import socket
 import threading
 import time
 import uuid
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODEL = 'florence-community/Florence-2-base'
@@ -262,11 +263,22 @@ def infer_loop(camera, latest, stop):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--camera', default='4')
-    parser.add_argument('--c1-url', help='Enable POST /capture with timestamped Jetson JPEG or MJPEG')
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument('--camera', help='Continuous inference (default camera 4 without network settings)')
+    inputs.add_argument('--c1-url', help='Enable POST /capture with timestamped Jetson JPEG or MJPEG')
     parser.add_argument('--capture-timeout', type=float, default=15.)
     parser.add_argument('--prompt', default='Purple pillar.', help='C1 grounding prompt')
     args = parser.parse_args()
+    if args.camera is None and args.c1_url is None:
+        path = Path.home() / '.config' / 'robot_network.json'
+        if path.exists():
+            try:
+                jetson = ipaddress.IPv4Address(json.loads(path.read_text())['jetson_ip'])
+            except (ValueError, TypeError, KeyError, OSError) as exc:
+                parser.error(f'{path}: invalid jetson_ip ({exc})')
+            args.c1_url = f'http://{jetson}:8000/video'
+        else:
+            args.camera = '4'
     if not 0 < args.capture_timeout <= 300:
         parser.error('capture timeout must be in (0, 300]')
     latest = Latest()
