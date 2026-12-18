@@ -74,8 +74,32 @@ class Latest:
             return dict(self.value), self.jpeg
 
 
-def handler_for(latest):
+def handler_for(latest, capture=None):
     class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            if self.path != '/capture' or capture is None:
+                self.send_error(404)
+                return
+            self.connection.settimeout(10)
+            try:
+                size = int(self.headers.get('Content-Length', '0'))
+                if not 0 < size <= 8192:
+                    raise ValueError
+                data = json.loads(self.rfile.read(size))
+                if not isinstance(data, dict):
+                    raise ValueError
+            except (ValueError, RecursionError, OSError):
+                status, result = 400, dict(valid=False, reason='invalid_json')
+            else:
+                status, result = capture.capture(data)
+            body = json.dumps(result, allow_nan=False).encode()
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def stream(self):
             self.connection.settimeout(10)
             self.send_response(200)
@@ -149,10 +173,44 @@ def draw_result(cv2, frame, regions, estimate, elapsed):
     return output
 
 
-def infer_loop(camera, latest, stop):
+def infer_frame(detector, frame, prompt=None):
     import cv2
     from PIL import Image
-    from florence2_pillars_image import PillarDetector, estimate_pillars
+    from florence2_pillars_image import estimate_pillars
+
+    start = time.monotonic()
+    image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    regions = detector.detect(image, 256, prompt) if prompt else detector.detect(image, 256)
+    estimate = estimate_pillars(regions, image.size, .66, 700.)
+    elapsed = time.monotonic() - start
+    annotated = draw_result(cv2, frame, regions, estimate, elapsed)
+    ok, encoded = cv2.imencode('.jpg', annotated, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    if not ok:
+        raise RuntimeError('JPEG encoding failed')
+    return encoded.tobytes(), dict(image_size=list(image.size), candidate_count=len(regions),
+                                   regions=regions, inference_time_s=elapsed, **estimate)
+
+
+def make_capture(latest, args):
+    import cv2
+    import numpy as np
+    from c1_capture import CaptureService
+    from florence2_pillars_image import PillarDetector
+
+    detector = PillarDetector(MODEL, 'cuda', 'float16')
+
+    def infer(raw):
+        frame = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        if frame is None:
+            raise ValueError('invalid_jpeg')
+        return infer_frame(detector, frame, args.prompt)
+
+    return CaptureService(latest, args.c1_url, infer, args.capture_timeout)
+
+
+def infer_loop(camera, latest, stop):
+    import cv2
+    from florence2_pillars_image import PillarDetector
     detector = PillarDetector(MODEL, 'cuda', 'float16')
     cap = cv2.VideoCapture(int(camera) if camera.isdecimal() else camera)
     try:
@@ -188,19 +246,11 @@ def infer_loop(camera, latest, stop):
                 captured, stamp, frame = item
                 previous = captured
                 start = time.monotonic()
-                image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-                regions = detector.detect(image, 256)
-                estimate = estimate_pillars(regions, image.size, .66, 700.)
+                jpeg, fields = infer_frame(detector, frame)
                 seq += 1
-                elapsed = time.monotonic()-start
-                annotated = draw_result(cv2, frame, regions, estimate, elapsed)
-                ok, encoded = cv2.imencode('.jpg', annotated, [cv2.IMWRITE_JPEG_QUALITY, 80])
-                if not ok:
-                    raise RuntimeError('JPEG encoding failed')
-                latest.set(jpeg=encoded.tobytes(), status='ok', frame_id=seq, capture_stamp_ns=stamp,
-                           _capture_monotonic=captured, image_size=list(image.size),
-                           candidate_count=len(regions), regions=regions,
-                           inference_time_s=elapsed, **estimate)
+                latest.set(jpeg=jpeg, status='ok', frame_id=seq, capture_stamp_ns=stamp,
+                           _capture_monotonic=captured, **fields)
+                regions = fields['regions']
                 print('Frame {}: {} pillars, {:.2f}s'.format(seq, len(regions), time.monotonic()-start), flush=True)
                 stop.wait(max(0, .1-(time.monotonic()-start)))
         finally:
@@ -213,10 +263,16 @@ def infer_loop(camera, latest, stop):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--camera', default='4')
+    parser.add_argument('--c1-url', help='Enable POST /capture with timestamped Jetson JPEG or MJPEG')
+    parser.add_argument('--capture-timeout', type=float, default=15.)
+    parser.add_argument('--prompt', default='Purple pillar.', help='C1 grounding prompt')
     args = parser.parse_args()
+    if not 0 < args.capture_timeout <= 300:
+        parser.error('capture timeout must be in (0, 300]')
     latest = Latest()
     stop = threading.Event()
-    server = ThreadingHTTPServer(('0.0.0.0', PORT), handler_for(latest))
+    capture = make_capture(latest, args) if args.c1_url else None
+    server = ThreadingHTTPServer(('0.0.0.0', PORT), handler_for(latest, capture))
     def worker():
         try:
             infer_loop(args.camera, latest, stop)
@@ -224,8 +280,11 @@ def main():
             latest.set(status='error', valid=False, reason=str(exc))
             print('Error:', exc, flush=True)
     thread = threading.Thread(target=worker, daemon=True)
-    print_startup(args.camera, server.server_address[1])
-    thread.start()
+    print_startup(args.c1_url or args.camera, server.server_address[1])
+    if capture:
+        print('Ready for POST /capture', flush=True)
+    else:
+        thread.start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -233,7 +292,8 @@ def main():
     finally:
         stop.set()
         server.server_close()
-        thread.join(timeout=5)
+        if thread.is_alive():
+            thread.join(timeout=5)
 
 if __name__ == '__main__':
     main()

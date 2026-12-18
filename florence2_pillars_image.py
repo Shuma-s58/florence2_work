@@ -190,8 +190,8 @@ class PillarDetector:
         self.torch, self.device, self.dtype = torch, device, dtype
         self.model_name = model_name
 
-    def detect(self, image, max_new_tokens=256):
-        inputs = self.processor(text=TASK + PROMPT, images=image, return_tensors="pt")
+    def detect(self, image, max_new_tokens=256, prompt=PROMPT):
+        inputs = self.processor(text=TASK + prompt, images=image, return_tensors="pt")
         inputs = {
             key: value.to(device=self.device, dtype=self.dtype)
             if value.is_floating_point() else value.to(device=self.device)
